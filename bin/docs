@@ -4,12 +4,16 @@
 # un alias y luego se elige con --<alias>:
 #
 #   docs project add wiki ~/wiki/wiki ~/wiki/scripts/wiki.sh
-#   docs --wiki list
-#   docs --blog new 3
+#   docs list               todos los artículos, con su proyecto
+#   docs --wiki new         artículo nuevo en la wiki
+#   docs edit 3             el 3, sea del proyecto que sea
 #
-# Sin --<alias>, el proyecto sale de DOCS_PROJECT, de la carpeta en la que
-# estás (si está dentro de un proyecto o de su repo git) o, si solo hay uno,
-# de ese.
+# Los artículos de todos los proyectos se numeran juntos ('docs list' los
+# muestra todos, con su proyecto), así que con un número no hace falta el
+# alias: 'docs edit 3' sabe de qué proyecto es el 3. --<alias> solo hace falta
+# cuando no hay artículo del que sacarlo (new en el primer nivel, path...); y
+# entonces, si falta, se usa DOCS_PROJECT, la carpeta actual (si está dentro de
+# un proyecto o de su repo git) o, si solo hay uno, ese.
 #
 # Artículos: carpetas anidadas dentro de content/ (o de content/<SECTION>/),
 # cada una con _index.md, images/ y sus artículos hijos.
@@ -30,6 +34,8 @@ set -uo pipefail
 DOCS_CLI_VERSION="0.1.0"
 DOCS_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/docs-cli/projects"
 IMG_RE='\.(jpe?g|png|gif|webp|avif|svg)$'
+# Este mismo script: 'list' y los números globales lo lanzan una vez por proyecto
+DOCS_SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
 
 # ── Variables que el script de proyecto puede cambiar ──────────────────────
 CONTENT_ROOT="content"  # carpeta del contenido dentro del sitio
@@ -77,6 +83,47 @@ project_get() {  # $1 = alias → deja P_DIR y P_SCRIPT; falla si no existe
 }
 
 project_aliases() { project_lines | cut -f1; }
+
+# Todos los artículos de todos los proyectos, numerados juntos por fecha (el
+# más antiguo primero; así los números no cambian al crear o mover artículos).
+# Imprime: n<TAB>alias<TAB>ruta<TAB>título<TAB>estado
+# Cada proyecto se lee en un proceso aparte (docs --<alias> __entries), porque
+# cada uno carga su propio script. Los proyectos que fallan se saltan; con
+# $1 = warn, avisándolo.
+global_entries() {
+    local a d s out
+    while IFS=$'\t' read -r a d s; do
+        if out="$(DOCS_PROJECT= DOCS_NAME= "$DOCS_SELF" --"$a" __entries 2>&1)"; then
+            [[ -z "$out" ]] || awk -v a="$a" 'BEGIN { FS = OFS = "\t" } { print $1, a, $2, $3, $4 }' <<< "$out"
+        elif [[ "${1:-}" == warn ]]; then
+            echo "Aviso: no se pueden leer los artículos de '$a': ${out##*: }" >&2
+        fi
+    done < <(project_lines) \
+        | LC_ALL=C sort -t $'\t' -k1,1 -k2,2 -k3,3 \
+        | awk 'BEGIN { FS = OFS = "\t" } { $1 = NR; print }'
+}
+
+# Proyecto al que pertenece una referencia a un artículo (número o ruta), para
+# no tener que indicar --<alias>. No imprime nada si no se puede saber (el
+# primer nivel, /, existe en todos los proyectos).
+project_from_ref() {
+    local ref="$1" path matches
+    if [[ "$ref" =~ ^[1-9][0-9]*$ ]]; then
+        matches="$(global_entries | awk -F '\t' -v n="$ref" '$1 == n { print $2 }')"
+        [[ -n "$matches" ]] || die "no hay artículo con el número $ref (mira 'docs list')"
+        echo "$matches"
+        return
+    fi
+    path="${ref#/}"
+    path="${path%/}"
+    [[ -n "$path" ]] || return 0
+    matches="$(global_entries | awk -F '\t' -v p="$path" '$3 == p { print $2 }')"
+    case "$matches" in
+        "")     die "no existe el artículo '$ref' en ningún proyecto (mira 'docs list')" ;;
+        *$'\n'*) die "'$ref' existe en varios proyectos: indica cuál ($(printf -- '--%s ' $matches))" ;;
+        *)      echo "$matches" ;;
+    esac
+}
 
 # Proyecto de la carpeta actual: aquel cuya carpeta del sitio (o el repo git
 # que la contiene) incluye $PWD. Si encaja más de uno, el más concreto.
@@ -281,8 +328,12 @@ resolve_article() {
     local ref="$1" path
     [[ -n "$ref" ]] || die "artículo vacío"
     if [[ "$ref" =~ ^[1-9][0-9]*$ ]]; then
-        path="$(list_paths | sed -n "${ref}p")"
-        [[ -n "$path" ]] || die "no hay artículo con el número $ref (mira '$CLI list')"
+        # Los números son globales (los de 'docs list'), de todos los proyectos
+        local n alias
+        IFS=$'\t' read -r n alias path _ < <(global_entries | awk -F '\t' -v n="$ref" '$1 == n')
+        [[ -n "${alias:-}" ]] || die "no hay artículo con el número $ref (mira 'docs list')"
+        [[ "$alias" == "$PROJECT" ]] \
+            || die "el $ref es de '$alias', no de '$PROJECT' (usa: docs $CMD ${ARGS[*]})"
     else
         path="${ref#/}"
         path="${path%/}"
@@ -294,7 +345,7 @@ resolve_article() {
         esac
     fi
     [[ -f "$CONTENT/${path:+$path/}$INDEX_FILE" ]] \
-        || die "no existe el artículo '$ref' (mira '$CLI list')"
+        || die "no existe el artículo '$ref' en '$PROJECT' (mira 'docs list')"
     echo "$path"
 }
 
@@ -321,7 +372,7 @@ Uso: $CLI <comando> [argumentos]          (proyecto '$PROJECT': $SITE_DIR)
   mv <n|ruta> <n|ruta>     mete el primer artículo dentro del segundo, con todo lo
                            que contiene (/ = primer nivel)
   rm <n|ruta>              borra el artículo y los que tiene dentro (pide confirmación)
-  list                     árbol numerado de artículos
+  list                     árbol numerado de artículos (de todos: docs list)
   preview [n|ruta]         levanta el servidor local y abre Firefox (Ctrl+C para parar)
   path                     imprime la carpeta del sitio
 HELP
@@ -329,7 +380,8 @@ HELP
     cat <<HELP
 
 Artículos:
-  Se indican con su número de '$CLI list' o con su ruta: linux/redes/dns
+  Se indican con su número de 'docs list' o con su ruta: linux/redes/dns
+  Los números son de todos los proyectos juntos.
   El primer nivel es /. Si el nombre de un artículo es un número, ponle / delante: /2026
   Cada artículo es una carpeta con $INDEX_FILE, images/ y sus artículos hijos:
 
@@ -352,10 +404,22 @@ core_general_usage() {
     cat <<HELP
 docs $DOCS_CLI_VERSION — gestiona los artículos de sitios web estáticos (wiki, blog...)
 
-Uso:
-  docs --<alias> <comando> [argumentos]    p. ej.  docs --wiki list
-  docs -p <alias> <comando> [argumentos]
-  docs --<alias> help                      comandos del proyecto (incluidos los suyos)
+Artículos (de todos los proyectos, con un número único para cada uno):
+  docs list [--<alias>]          todos los artículos, con su proyecto (o solo los de uno)
+  docs --<alias> new             artículo nuevo en el primer nivel de un proyecto
+  docs new <n>                   artículo dentro del n (en su proyecto)
+  docs edit <n>                  abre el artículo n en vim
+  docs img <n> <img...>          copia imágenes a images/ del artículo n
+  docs mv <n> <m|/>              mete n dentro de m (o en el primer nivel)
+  docs rm <n>                    borra el artículo n y los que tiene dentro
+  docs preview [n]               levanta el servidor local y abre Firefox
+  docs --<alias> help            todos los comandos de un proyecto (incluidos los suyos)
+
+  Con un número no hace falta indicar el proyecto: sale del propio artículo.
+  --<alias> solo hace falta cuando no hay artículo del que sacarlo (new en el
+  primer nivel, edit o preview sin artículo, path, help) y entonces, si no se
+  indica, se usa el proyecto de la carpeta actual o, si solo hay uno, ese.
+  Con rutas (linux/redes), el proyecto que la tenga.
 
 Proyectos (se guardan en $DOCS_CONFIG):
   docs project list
@@ -363,15 +427,10 @@ Proyectos (se guardan en $DOCS_CONFIG):
   docs project set <alias> dir <ruta>        cambia la carpeta del sitio
   docs project set <alias> script <ruta|->   cambia (o quita, con -) el script
   docs project rm <alias>                    lo quita de la lista (no borra archivos)
+  docs --<alias> path                        carpeta del sitio
 
   El script del proyecto es un .sh que docs carga para añadir o cambiar
   comandos (p. ej. 'publish' en un blog).
-
-Qué proyecto se usa, por orden:
-  1. --<alias> o -p <alias>
-  2. la variable DOCS_PROJECT=<alias>
-  3. la carpeta actual: si estás dentro de un proyecto (o de su repo git)
-  4. si solo hay un proyecto registrado, ese
 HELP
     echo
     project_list
@@ -528,22 +587,112 @@ core_rm() {
     hook_after_rm "$path"
 }
 
+# Artículos de este proyecto para global_entries:
+# fecha<TAB>ruta<TAB>título<TAB>estado
+core_entries() {
+    local path date title state
+    find "$CONTENT" -mindepth 2 -type f -name "$INDEX_FILE" -printf '%P\n' \
+        | while IFS= read -r path; do
+            path="${path%/"$INDEX_FILE"}"
+            date="$(sed -n 's/^date:[[:space:]]*//p' "$CONTENT/$path/$INDEX_FILE" | head -1)"
+            title="$(title_of "$path")"
+            state="$(hook_state "$path")"
+            printf '%s\t%s\t%s\t%s\n' "${date:-0}" "$path" "${title:-$path}" "$state"
+        done | tr -d '\r'
+}
+
+# 'list': los artículos de todos los proyectos (o solo los de $1), agrupados
+# por proyecto y en forma de árbol, con su número global y, si el proyecto lo
+# da, su estado. Los hermanos van por número (fecha de creación):
+#
+#   wiki
+#      1  Linux
+#      2  ├── Redes
+#      3  │   └── DNS
+#      5  Docker
 core_list() {
-    [[ $# -eq 0 ]] || die "uso: $CLI list"
-    local n path slashes indent state found=0
-    # Los números salen del orden por fecha, pero se muestra en forma de árbol.
-    # Al ordenar, / se cambia por el carácter 001 para que cada artículo quede
-    # justo encima de sus hijos (si no, "linux-x" saldría antes que "linux/redes").
-    while IFS=$'\t' read -r path n; do
-        found=1
-        slashes="${path//[!\/]/}"
-        printf -v indent '%*s' $(( ${#slashes} * 4 )) ''
-        state="$(hook_state "$path")"
-        [[ -z "$state" ]] || printf -v state '%-10s ' "$state"
-        printf '%3d  %s%s%s  (%s)\n' "$n" "$state" "$indent" "$(title_of "$path")" "$path"
-    done < <(list_paths | awk '{ print $0 "\t" NR }' \
-                 | tr '/' '\001' | LC_ALL=C sort -t $'\t' -k1,1 | tr '\001' '/')
-    (( found )) || echo "No hay artículos todavía ($CLI new)"
+    local only="$1" entries a n alias path title state p shown=0
+    shift
+    [[ $# -eq 0 ]] || die "uso: docs list [--<alias>]"
+    if [[ -n "$only" ]]; then
+        local P_DIR P_SCRIPT
+        project_get "$only" || die "no hay ningún proyecto '$only' (mira 'docs project list')"
+    fi
+    [[ -n "$(project_aliases)" ]] \
+        || die "no hay proyectos. Añade uno: docs project add <alias> <ruta del sitio> [script.sh]"
+    entries="$(global_entries warn | awk -F '\t' -v o="$only" 'o == "" || $2 == o')"
+    # Los anchos se cuentan en caracteres, no en bytes (├── y las tildes)
+    local LC_ALL=C.UTF-8 numw
+    numw="$(cut -f1 <<< "$entries" | sort -n | tail -1)"
+    numw=${#numw}
+
+    local -A T S KIDS
+    local -a L_NUM L_TEXT L_STATE
+    for a in $(project_aliases); do
+        [[ -z "$only" || "$a" == "$only" ]] || continue
+        T=() S=() KIDS=() L_NUM=() L_TEXT=() L_STATE=()
+        local -A N=()
+        local rows
+        rows="$(awk -F '\t' -v a="$a" '$2 == a' <<< "$entries" | sort -t $'\t' -k1,1n)"
+        [[ -n "$rows" ]] || continue
+        while IFS=$'\t' read -r n alias path title state; do
+            N[$path]="$n" T[$path]="$title" S[$path]="$state"
+        done <<< "$rows"
+        # Hijos de cada artículo, por número. Si falta el padre (una carpeta sin
+        # artículo en medio), cuelga del primer nivel.
+        while IFS=$'\t' read -r n alias path title state; do
+            p="/"   # primer nivel (bash no admite la clave vacía)
+            [[ "$path" == */* && -n "${N[${path%/*}]:-}" ]] && p="${path%/*}"
+            KIDS[$p]+="$path "
+        done <<< "$rows"
+
+        list_tree / "" 0
+        local width=0 i
+        for i in "${!L_TEXT[@]}"; do
+            (( ${#L_TEXT[i]} > width )) && width=${#L_TEXT[i]}
+        done
+        (( shown )) && echo
+        shown=1
+        echo "$a"
+        for i in "${!L_TEXT[@]}"; do
+            if [[ -n "${L_STATE[i]}" ]]; then
+                printf '  %*s  %s%*s  %s\n' "$numw" "${L_NUM[i]}" "${L_TEXT[i]}" \
+                    $(( width - ${#L_TEXT[i]} )) "" "${L_STATE[i]}"
+            else
+                printf '  %*s  %s\n' "$numw" "${L_NUM[i]}" "${L_TEXT[i]}"
+            fi
+        done
+    done
+    (( shown )) || echo "No hay artículos todavía (docs --${only:-<alias>} new)"
+}
+
+# Recorre el árbol de core_list: $1 = padre, $2 = prefijo de sus hijos,
+# $3 = profundidad. Va llenando L_NUM, L_TEXT y L_STATE.
+list_tree() {
+    local parent="$1" prefix="$2" depth="$3" kid last branch
+    local -a kids
+    read -r -a kids <<< "${KIDS[$parent]:-}"
+    for kid in "${kids[@]}"; do
+        last=0
+        [[ "$kid" == "${kids[-1]}" ]] && last=1
+        if (( depth == 0 )); then
+            branch=""
+        elif (( last )); then
+            branch="└── "
+        else
+            branch="├── "
+        fi
+        L_NUM+=("${N[$kid]}")
+        L_TEXT+=("$prefix$branch${T[$kid]}")
+        L_STATE+=("${S[$kid]}")
+        if (( depth == 0 )); then
+            list_tree "$kid" "" 1
+        elif (( last )); then
+            list_tree "$kid" "$prefix    " $((depth + 1))
+        else
+            list_tree "$kid" "$prefix│   " $((depth + 1))
+        fi
+    done
 }
 
 core_preview() {
@@ -588,7 +737,6 @@ cmd_edit()    { core_edit "$@"; }
 cmd_img()     { core_img "$@"; }
 cmd_mv()      { core_mv "$@"; }
 cmd_rm()      { core_rm "$@"; }
-cmd_list()    { core_list "$@"; }
 cmd_preview() { core_preview "$@"; }
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -596,8 +744,12 @@ cmd_preview() { core_preview "$@"; }
 # ════════════════════════════════════════════════════════════════════════════
 
 # Lee las opciones, resuelve lo que no necesita proyecto (project, version,
-# ayuda general) y deja elegido el proyecto: PROJECT, SITE_DIR, PROJECT_SCRIPT,
-# CMD y ARGS.
+# list, ayuda general) y deja elegido el proyecto: PROJECT, SITE_DIR,
+# PROJECT_SCRIPT, CMD y ARGS.
+#
+# El proyecto sale, por orden, de: --<alias> o -p <alias>, DOCS_PROJECT, el
+# artículo indicado (el primer argumento de los comandos de artículos es
+# siempre un número o una ruta), la carpeta actual o, si solo hay uno, ese.
 select_project() {
     local project="${DOCS_PROJECT:-}" P_DIR P_SCRIPT
     while [[ $# -gt 0 ]]; do
@@ -615,14 +767,29 @@ select_project() {
     done
     CMD="${1:-help}"
     [[ $# -gt 0 ]] && shift
-    ARGS=("$@")
+    # Las opciones también valen detrás del comando: docs list --blog
+    ARGS=()
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -p|--project) [[ $# -ge 2 ]] || die "falta el alias después de $1"
+                          project="$2"; shift 2 ;;
+            --project=*)  project="${1#*=}"; shift ;;
+            --)           shift; ARGS+=("$@"); break ;;
+            --?*)         project="${1#--}"; shift ;;
+            *)            ARGS+=("$1"); shift ;;
+        esac
+    done
 
     case "$CMD" in
         version) [[ -n "$project" ]] || { echo "$DOCS_CLI_VERSION"; exit 0; } ;;
-        project) project_cmd "$@"; exit ;;
+        project) project_cmd "${ARGS[@]}"; exit ;;
+        list)    core_list "$project" "${ARGS[@]}"; exit ;;
         help)    [[ -n "$project" ]] || { core_general_usage; exit 0; } ;;
     esac
 
+    if [[ -z "$project" && "$CMD" != help && ${#ARGS[@]} -gt 0 ]]; then
+        project="$(project_from_ref "${ARGS[0]}")" || exit 1
+    fi
     [[ -n "$project" ]] || project="$(project_from_cwd)"
     if [[ -z "$project" ]]; then
         local all
@@ -632,7 +799,7 @@ select_project() {
         elif [[ -z "$all" ]]; then
             die "no hay proyectos. Añade uno: docs project add <alias> <ruta del sitio> [script.sh]"
         else
-            die "indica el proyecto: $(printf -- '--%s ' $all)(mira 'docs project list')"
+            die "indica el proyecto: docs $(printf -- '--%s ' $all)$CMD${ARGS[*]:+ ${ARGS[*]}}"
         fi
     fi
     project_get "$project" \
@@ -649,6 +816,7 @@ run_command() {
     CONTENT="$SITE_DIR/$CONTENT_ROOT${SECTION:+/$SECTION}"
     [[ "$CMD" == help || "$CMD" == version || -f "$CONTENT/$INDEX_FILE" ]] \
         || die "no existe $CONTENT/$INDEX_FILE: ¿es '$SITE_DIR' la carpeta del proyecto '$PROJECT'?"
+    if [[ "$CMD" == __entries ]]; then core_entries; return; fi
     [[ "$CMD" =~ ^[a-z][a-z0-9_]*$ ]] && declare -F "cmd_$CMD" >/dev/null \
         || die "comando desconocido: '$CMD' (mira '$CLI help')"
     "cmd_$CMD" "${ARGS[@]}"

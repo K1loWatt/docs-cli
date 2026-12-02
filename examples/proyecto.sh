@@ -72,7 +72,11 @@ cmd_ready() {
     echo "✔ '$path' ya no es borrador"
 }
 
-# cmd_list() {
-#     echo "Artículos de $PROJECT:"
-#     core_list "$@"
+# El primer argumento de un comando que trabaje con un artículo tiene que ser
+# el artículo (número o ruta): así 'docs ready 3' sabe de qué proyecto es.
+# ('list' no se redefine: lo hace docs con todos los proyectos.)
+
+# cmd_edit() {
+#     echo "Editando en $PROJECT"
+#     core_edit "$@"
 # }

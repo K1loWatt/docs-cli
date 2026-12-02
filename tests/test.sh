@@ -49,7 +49,7 @@ hook_frontmatter() { echo 'draft: true'; }
 hook_state() { grep -q '^draft: true' "$CONTENT/$1/_index.md" && echo borrador || echo publicado; }
 hook_usage() { echo "  hola                     saluda"; }
 cmd_hola() { echo "hola desde $PROJECT ($CLI) en $CONTENT"; }
-cmd_list() { echo "LISTA"; core_list "$@"; }
+cmd_edit() { echo "EDITAR"; core_edit "$@"; }
 hook_before_rm() { [[ "$1" != protegido ]] || die "protegido"; }
 hook_after_mv() { echo "MOVIDO $1 → $2"; }
 cmd_global() { echo "${LOADED_AT_TOP_LEVEL:-no}"; }
@@ -69,7 +69,7 @@ check "con un proyecto no hace falta alias" has "$(docs '' path)" "$W"
 check "add no sobrescribe"              fails '' project add wiki "$B"
 (cd "$TMP" && docs '' project add blog ./blog blog.sh >/dev/null)
 check "add con rutas relativas"         grep -qF "blog	$B	$TMP/blog.sh" "$CONF"
-check "con dos proyectos pide alias"    has "$(cd "$TMP" && docs '' list)" "indica el proyecto: --wiki --blog"
+check "con dos proyectos pide alias"    has "$(cd "$TMP" && docs '' new)" "indica el proyecto: docs --wiki --blog new"
 check "dentro del sitio lo detecta"     test "$(cd "$B/content/blog" && docs '' path)" = "$B"
 check "el más concreto gana"            test "$(cd "$W/content" && docs '' path)" = "$W"
 check "--alias manda sobre la carpeta"  test "$(cd "$B" && docs '' --wiki path)" = "$W"
@@ -86,7 +86,7 @@ check "alias que no existe"             fails '' --nada list
 check "project list"                    has "$(docs '' project list)" "--blog         $B"
 docs '' project set blog script - >/dev/null
 check "set script - quita el script"    grep -qF "blog	$B	" "$CONF"
-check "sin script, usa content/"        fails '' --blog list
+check "sin script, usa content/"        has "$(docs '' --blog list)" "no se pueden leer los artículos de 'blog'"
 cat > "$TMP/otro-gen.sh" <<'SH'
 CONTENT_ROOT="src"
 INDEX_FILE="index.md"
@@ -95,7 +95,8 @@ mkdir -p "$TMP/gen/src"; printf -- '---\ntitle: "x"\n---\n' > "$TMP/gen/src/inde
 docs '' project add gen "$TMP/gen" "$TMP/otro-gen.sh" >/dev/null
 docs 'Hola\nn\n' --gen new >/dev/null
 check "CONTENT_ROOT e INDEX_FILE"       test -f "$TMP/gen/src/hola/index.md"
-check "list con INDEX_FILE"             has "$(docs '' --gen list)" "Hola  (hola)"
+check "list con INDEX_FILE"             test "$("$DOCS" --gen list 2>/dev/null)" = "gen
+  1  Hola"
 docs '' project rm gen >/dev/null
 docs '' project set blog script "$TMP/blog.sh" >/dev/null
 mkdir -p "$TMP/otro/content"
@@ -104,15 +105,16 @@ docs '' project rm otro >/dev/null
 check "project rm"                      fails_grep "otro" "$CONF"
 check "rm no borra archivos"            test -d "$TMP/otro/content"
 docs '' project add -f borrado "$TMP/otro" >/dev/null; rm -rf "$TMP/otro"
-check "avisa si falta la carpeta"       has "$(docs '' --borrado list)" "no existe la carpeta"
+check "avisa si falta la carpeta"       has "$(docs '' --borrado path)" "no existe la carpeta"
+check "list avisa del proyecto roto"    has "$(docs '' list)" "no se pueden leer los artículos de 'borrado'"
 docs '' project rm borrado >/dev/null
 
 echo "Script de proyecto"
 check "comando propio"                  test "$(docs '' --blog hola)" = "hola desde blog (docs --blog) en $B/content/blog"
 check "se carga fuera de funciones"     test "$(docs '' --blog global)" = "1"
-check "redefinir y llamar a core_"      has "$(docs '' --blog list)" "LISTA"
+check "redefinir y llamar a core_"      has "$(docs '' --blog edit)" "EDITAR"
 check "help incluye sus comandos"       has "$(docs '' --blog help)" "hola                     saluda"
-check "DOCS_NAME cambia los mensajes"   has "$(DOCS_NAME=blog "$DOCS" --blog new no-existe 2>&1)" "mira 'blog list'"
+check "DOCS_NAME cambia los mensajes"   has "$(DOCS_NAME=blog "$DOCS" --blog new no-existe 2>&1)" "blog: no existe el artículo 'no-existe' en 'blog'"
 check "comando desconocido"             has "$(docs '' --blog nada)" "comando desconocido"
 check "wiki no tiene comandos del blog" fails '' --wiki hola
 
@@ -134,13 +136,15 @@ for a in linux linux/configuracion-de-red linux/configuracion-de-red/dns linux-x
     day=$((day + 1))
 done
 check "list: árbol con números por fecha" test "$(docs '' --wiki list)" = \
-"  1  Linux  (linux)
-  2      Configuración de red  (linux/configuracion-de-red)
-  3          DNS  (linux/configuracion-de-red/dns)
-  4  Linux X  (linux-x)"
+"wiki
+  1  Linux
+  2  └── Configuración de red
+  3      └── DNS
+  4  Linux X"
+check "list --alias detrás del comando" test "$(docs '' list --wiki)" = "$(docs '' --wiki list)"
 
 docs 'TCP\\IP: "guía"\nn\n' --wiki new 4 >/dev/null
-check "títulos con comillas y barras"   has "$(docs '' --wiki list)" 'TCP\IP: "guía"  (linux-x/tcp-ip-guia)'
+check "títulos con comillas y barras"   has "$(docs '' --wiki list)" '  5  └── TCP\IP: "guía"'
 
 : > "$TMP/vim.log"
 docs '' --wiki edit 3; docs '' --wiki edit /; docs '' --wiki edit
@@ -166,7 +170,12 @@ check "mv detecta que ya está ahí"      fails '' --wiki mv 1 /
 docs '' --wiki mv 2 4 >/dev/null
 check "mv conserva hijos e imágenes"    test -d "$C/linux-x/configuracion-de-red/dns" \
                                           -a -f "$C/linux-x/configuracion-de-red/images/mi-foto.jpg"
-check "mv no cambia los números"        has "$(docs '' --wiki list)" "  2      Configuración de red"
+check "mv no cambia los números"        test "$(docs '' --wiki list)" = "wiki
+  1  Linux
+  4  Linux X
+  2  ├── Configuración de red
+  3  │   └── DNS
+  5  └── TCP\\IP: \"guía\""
 docs '' --wiki mv 2 / >/dev/null
 check "mv lleva al primer nivel"        test -d "$C/configuracion-de-red/dns"
 
@@ -197,15 +206,53 @@ docs 'Capítulo 1\nn\n' --blog new serie >/dev/null
 check "new en la sección"               test -f "$P/serie/capitulo-1/_index.md" -a -d "$P/serie/capitulo-1/images"
 check "hook_frontmatter"                grep -q '^draft: true' "$P/serie/_index.md"
 sed -i 's/^draft: true/draft: false/' "$P/serie/_index.md"
-check "hook_state en list"              test "$(docs '' --blog list | tail -n +2)" = \
-"  1  publicado  Serie  (serie)
-  2  borrador       Capítulo 1  (serie/capitulo-1)"
+# Quedan en la wiki linux (1), linux-x (2) y tcp-ip-guia (de hoy, el último)
+sed -i 's/^date:.*/date: 2026-02-01/' "$P/serie/_index.md"
+sed -i 's/^date:.*/date: 2026-02-02/' "$P/serie/capitulo-1/_index.md"
+check "hook_state en list"              test "$(docs '' --blog list)" = \
+"blog
+  3  Serie           publicado
+  4  └── Capítulo 1  borrador"
+out="$(docs '' list)"
+check "list: todos, con su proyecto"    test "$out" = \
+"wiki
+  1  Linux
+  2  Linux X
+  5  └── TCP\\IP: \"guía\"
+
+blog
+  3  Serie           publicado
+  4  └── Capítulo 1  borrador"
+
+echo "Sin --alias: el proyecto sale del artículo"
+: > "$TMP/vim.log"
+(cd "$TMP" && docs '' edit 3 && docs '' edit 1) >/dev/null
+check "edit <n> de cada proyecto"       test "$(cat "$TMP/vim.log")" = \
+"$P ./serie/_index.md
+$C ./linux/_index.md"
+check "--alias con un número de otro"   has "$(docs '' --wiki edit 3)" "el 3 es de 'blog', no de 'wiki'"
+check "atajo con un número de otro"     has "$(DOCS_NAME=wiki "$DOCS" --wiki img 4 x.png 2>&1)" "wiki: el 4 es de 'blog'"
+(cd "$TMP" && docs 'portada\n' img 3 "$TMP/Mi Foto.JPEG" >/dev/null)
+check "img <n> sin alias"               test -f "$P/serie/images/portada.jpg"
+(cd "$TMP" && docs 'Capítulo 2\nn\n' new 3 >/dev/null)
+check "new <n> crea en su proyecto"     test -f "$P/serie/capitulo-2/_index.md"
+(cd "$TMP" && docs 'Redes\nn\n' new linux >/dev/null)
+check "new <ruta> busca la ruta"        test -f "$C/linux/redes/_index.md"
+check "mv entre proyectos no"           has "$(cd "$TMP" && docs '' mv 4 1)" "el 1 es de 'wiki', no de 'blog'"
+docs 'Linux\nn\n' --blog new >/dev/null
+check "ruta en dos proyectos"           has "$(cd "$TMP" && docs '' edit linux)" "'linux' existe en varios proyectos: indica cuál (--wiki --blog )"
+check "número que no existe"            has "$(cd "$TMP" && docs '' edit 99)" "no hay artículo con el número 99"
+check "comando propio con <n>"          has "$(cd "$TMP" && docs '' hola 3)" "hola desde blog"
+: > "$TMP/vim.log"
+(cd "$TMP" && docs '' --wiki edit)
+check "sin artículo usa --alias"        test "$(cat "$TMP/vim.log")" = "$C "
+
 docs 'Protegido\nn\n' --blog new >/dev/null
 check "hook_before_rm puede cancelar"   fails 'protegido\n' --blog rm protegido
 check "y no se borra nada"              test -d "$P/protegido"
 check "hook_after_mv"                   has "$(docs '' --blog mv serie/capitulo-1 /)" "MOVIDO serie/capitulo-1 → capitulo-1"
 : > "$TMP/vim.log"
-docs '' --blog edit /
+docs '' --blog edit / >/dev/null
 check "edit / abre la sección"          test "$(cat "$TMP/vim.log")" = "$P ./_index.md"
 
 (( failed == 0 )) && echo "Todo correcto"
