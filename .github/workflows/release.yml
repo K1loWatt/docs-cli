@@ -1,0 +1,41 @@
+name: Release
+
+# Publica una release al subir un tag de versión, por ejemplo v0.2.0.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Comprobar que el tag coincide con la versión
+        run: |
+          version="v$(bin/docs version)"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::El tag es $GITHUB_REF_NAME, pero bin/docs indica $version"
+            exit 1
+          fi
+
+      - name: Tests y build
+        run: ./build.sh
+
+      - name: Notas de la versión (de CHANGELOG.md)
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '
+            /^## / { on = index($0, "[" v "]") > 0; next }
+            on' CHANGELOG.md > release-notes.md
+          test -s release-notes.md || { echo "::error::No hay notas para $GITHUB_REF_NAME en CHANGELOG.md"; exit 1; }
+
+      - name: Crear la release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.tar.gz
+          body_path: release-notes.md
+          fail_on_unmatched_files: true

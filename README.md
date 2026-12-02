@@ -188,8 +188,30 @@ DOCS_NAME=wiki exec ~/wiki/docs-cli/bin/docs --wiki "$@"
 Los instaladores de la wiki y del blog crean `wiki` y `blog` así, apuntando al
 `docs` de su propio submódulo.
 
-## Desarrollo
+## Desarrollo y releases
 
 ```bash
 tests/test.sh    # tests, en una carpeta temporal
+./build.sh       # tests y dist/docs-cli-<versión>.tar.gz
+```
+
+Para publicar una versión:
+
+1. Cambia `DOCS_CLI_VERSION` en `bin/docs` y añade su apartado en
+   `CHANGELOG.md` (`## [x.y.z] - fecha`).
+2. Haz commit, crea el tag con esa versión y súbelo:
+
+   ```bash
+   git tag -a v0.2.0 -m "docs-cli 0.2.0"
+   git push origin main v0.2.0
+   ```
+
+GitHub Actions comprueba que el tag coincide con la versión, pasa los tests y
+publica la release con el `.tar.gz` y las notas del `CHANGELOG.md`.
+
+Para que un proyecto use esa versión:
+
+```bash
+git -C docs-cli fetch --tags && git -C docs-cli checkout v0.2.0
+git add docs-cli && git commit -m "chore: docs-cli 0.2.0"
 ```
