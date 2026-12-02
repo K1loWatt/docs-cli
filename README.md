@@ -29,23 +29,22 @@ posterior).
 
 ## Instalación
 
-Lo normal es usarlo como **submódulo de git** dentro de cada proyecto (la wiki
-y el blog lo tienen en `docs-cli/`), de modo que cada uno fija la versión que
-usa. El instalador de cada proyecto instala `docs` y registra el proyecto.
+Se instala una sola vez por usuario, desde una release:
 
 ```bash
-git submodule add <url de docs-cli> docs-cli
-git submodule update --init          # al clonar un proyecto que ya lo tiene
+curl -fsSL https://raw.githubusercontent.com/K1loWatt/docs-cli/main/get.sh | bash
 ```
 
-También se puede instalar suelto:
+`get.sh` descarga el `.tar.gz` de la última release y ejecuta su `install.sh`,
+que copia `docs` a `~/.local/bin`. Se le puede pedir una versión: `bash -s --
+0.3` instala la última 0.3.x y `bash -s -- 0.3.0`, exactamente esa. Para
+actualizar, vuelve a ejecutarlo: no toca los proyectos registrados.
 
-```bash
-bash install.sh
-```
+Los instaladores de la wiki y del blog lo hacen solos: si no hay un `docs`
+compatible instalado, llaman a `get.sh` con la serie que necesitan; si ya lo
+hay, no lo tocan.
 
-Copia `bin/docs` a `~/.local/bin`. Para actualizar, vuelve a ejecutarlo: no
-toca los proyectos registrados.
+Desde una copia del repo también vale `bash install.sh`.
 
 ## Proyectos
 
@@ -171,6 +170,14 @@ mensajes); al ejecutar un comando, también `CONTENT`. Puede usar las funciones
 de docs: `die`, `resolve_article`, `title_of`, `list_paths`, `slugify`,
 `open_editor`, `article_url`.
 
+### Versiones compatibles
+
+Un script de proyecto depende de las funciones y los hooks de docs, así que
+tiene que comprobar que la versión instalada (`DOCS_CLI_VERSION`) es
+compatible. Mientras docs-cli sea 0.x, un cambio de la versión menor puede
+romper cosas: un script hecho para la 0.3.0 funciona con cualquier 0.3.x
+posterior, pero no con la 0.4. La plantilla trae la comprobación.
+
 [`examples/proyecto.sh`](examples/proyecto.sh) es una plantilla comentada.
 Los scripts reales son `scripts/wiki.sh` (repo de la wiki) y `scripts/blog.sh`
 (repo del blog, con borradores y `publish` por git).
@@ -182,11 +189,10 @@ los mensajes digan `wiki` en vez de `docs --wiki`:
 
 ```sh
 #!/bin/sh
-DOCS_NAME=wiki exec ~/wiki/docs-cli/bin/docs --wiki "$@"
+DOCS_NAME=wiki exec ~/.local/bin/docs --wiki "$@"
 ```
 
-Los instaladores de la wiki y del blog crean `wiki` y `blog` así, apuntando al
-`docs` de su propio submódulo.
+Los instaladores de la wiki y del blog crean `wiki` y `blog` así.
 
 ## Desarrollo y releases
 
@@ -202,16 +208,14 @@ Para publicar una versión:
 2. Haz commit, crea el tag con esa versión y súbelo:
 
    ```bash
-   git tag -a v0.2.0 -m "docs-cli 0.2.0"
-   git push origin main v0.2.0
+   git tag -a v0.3.0 -m "docs-cli 0.3.0"
+   git push origin main v0.3.0
    ```
 
 GitHub Actions comprueba que el tag coincide con la versión, pasa los tests y
 publica la release con el `.tar.gz` y las notas del `CHANGELOG.md`.
 
-Para que un proyecto use esa versión:
-
-```bash
-git -C docs-cli fetch --tags && git -C docs-cli checkout v0.2.0
-git add docs-cli && git commit -m "chore: docs-cli 0.2.0"
-```
+Desde ese momento, `get.sh` la instala. Si la versión rompe la
+compatibilidad (en 0.x, una versión menor nueva), actualiza también la
+versión mínima de los scripts de proyecto (`DOCS_CLI_MIN` en `wiki.sh` y
+`blog.sh`) y sus instaladores.

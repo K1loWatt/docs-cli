@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 echo "==> Comprobando los scripts"
-for script in build.sh install.sh bin/docs tests/*.sh examples/*.sh; do
+for script in build.sh install.sh get.sh bin/docs tests/*.sh examples/*.sh; do
     bash -n "$script"
 done
 

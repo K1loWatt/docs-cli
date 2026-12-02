@@ -255,5 +255,58 @@ check "hook_after_mv"                   has "$(docs '' --blog mv serie/capitulo-
 docs '' --blog edit / >/dev/null
 check "edit / abre la sección"          test "$(cat "$TMP/vim.log")" = "$P ./_index.md"
 
+# get.sh: instala desde una release (falsa, con file://, sin red)
+REL="$TMP/releases"
+fake_release() {  # $1 = versión: crea su .tar.gz con bin/docs e install.sh
+    local name="docs-cli-$1"
+    mkdir -p "$REL/v$1" "$TMP/build/$name/bin"
+    sed "s/^DOCS_CLI_VERSION=.*/DOCS_CLI_VERSION=\"$1\"/" "$ROOT/bin/docs" > "$TMP/build/$name/bin/docs"
+    cp "$ROOT/install.sh" "$TMP/build/$name/"
+    tar -czf "$REL/v$1/$name.tar.gz" -C "$TMP/build" "$name"
+}
+for v in 0.2.0 0.3.0 0.3.2 0.4.0 0.5.0; do fake_release "$v"; done
+release() {  # $1 = versión, $2 = draft, $3 = prerelease (como la API de GitHub)
+    printf '{"author":{"login":"x"},"tag_name":"v%s","name":"v%s","draft":%s,"immutable":false,"prerelease":%s,"assets":[{"name":"a"}]}' "$1" "$1" "$2" "$3"
+}
+{
+    echo "["
+    release 0.5.0 false true; echo ","     # prerelease: no cuenta
+    release 0.4.0 false false; echo ","
+    release 0.3.2 false false; echo ","
+    release 0.3.9 true false; echo ","     # borrador: no cuenta
+    release 0.3.0 false false; echo ","
+    release 0.2.0 false false
+    echo "]"
+} > "$REL/releases.json"
+get() {  # $@ = argumentos de get.sh → versión de docs que queda instalada
+    rm -f "$HOME/.local/bin/docs"
+    DOCS_CLI_RELEASES_URL="file://$REL/releases.json" DOCS_CLI_DOWNLOAD_URL="file://$REL" \
+        bash "$ROOT/get.sh" "$@" >/dev/null 2>&1
+    "$HOME/.local/bin/docs" version 2>/dev/null
+}
+check "get.sh instala la última"        test "$(get)" = "0.4.0"
+check "get.sh 0.3 instala la última 0.3" test "$(get 0.3)" = "0.3.2"
+check "get.sh 0.3.0 instala esa"        test "$(get 0.3.0)" = "0.3.0"
+check "get.sh ignora borradores"        test -z "$(get 0.3.9)"
+check "get.sh ignora prereleases"       test -z "$(get 0.5)"
+check "get.sh falla sin esa versión"    test -z "$(get 1.0)"
+check "get.sh rechaza versiones raras"  test -z "$(get latest)"
+check "get.sh no toca los proyectos"    test "$(grep -c . "$CONF")" -gt 1
+
+# La plantilla comprueba la versión de docs (0.3.x desde la 0.3.0)
+mkdir -p "$TMP/plantilla/content"
+printf -- '---\ntitle: "P"\n---\n' > "$TMP/plantilla/content/_index.md"
+"$DOCS" project add plantilla "$TMP/plantilla" "$ROOT/examples/proyecto.sh" >/dev/null
+with_version() {  # $1 = versión que dice tener docs, resto = argumentos
+    local v="$1"; shift
+    sed "s/^DOCS_CLI_VERSION=.*/DOCS_CLI_VERSION=\"$v\"/" "$DOCS" > "$TMP/docs-$v"
+    bash "$TMP/docs-$v" --plantilla "$@" 2>&1
+}
+check "plantilla: vale la 0.3.0"        test "$(with_version 0.3.0 path)" = "$TMP/plantilla"
+check "plantilla: vale una 0.3.x"       test "$(with_version 0.3.7 path)" = "$TMP/plantilla"
+check "plantilla: no vale la 0.4.0"     has "$(with_version 0.4.0 path)" "necesita docs-cli 0.3.x"
+check "plantilla: no vale la 0.2.9"     has "$(with_version 0.2.9 path)" "get.sh | bash -s -- 0.3"
+check "plantilla: no vale la 1.3.0"     has "$(with_version 1.3.0 path)" "y tienes la 1.3.0"
+
 (( failed == 0 )) && echo "Todo correcto"
 exit "$failed"

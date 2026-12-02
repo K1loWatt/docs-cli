@@ -16,6 +16,23 @@
 # Funciones útiles de docs: die, resolve_article, title_of, list_paths,
 # slugify, open_editor, article_url.
 
+# ── Versión de docs ────────────────────────────────────────────────────────
+# Versión de docs-cli con la que se ha hecho este script. Mientras docs-cli
+# sea 0.x vale cualquier 0.3.x desde la 0.3.0, pero no la 0.4 (puede romper).
+DOCS_CLI_MIN="0.3.0"
+docs_cli_compatible() {  # $1 = versión de docs → falla si no es compatible
+    local IFS=.
+    local -a have=($1) need=($DOCS_CLI_MIN)
+    [[ "${have[0]}" == "${need[0]}" ]] || return 1
+    if (( need[0] == 0 )); then
+        (( have[1] == need[1] && have[2] >= need[2] ))
+    else
+        (( have[1] > need[1] || (have[1] == need[1] && have[2] >= need[2]) ))
+    fi
+}
+docs_cli_compatible "$DOCS_CLI_VERSION" \
+    || die "$PROJECT necesita docs-cli ${DOCS_CLI_MIN%.*}.x (desde la $DOCS_CLI_MIN) y tienes la $DOCS_CLI_VERSION. Instálala con: curl -fsSL https://raw.githubusercontent.com/K1loWatt/docs-cli/main/get.sh | bash -s -- ${DOCS_CLI_MIN%.*}"
+
 # ── Variables ──────────────────────────────────────────────────────────────
 # Subcarpeta de content/ donde van los artículos. Vacía = content/ entero.
 # Tiene que existir $SITE_DIR/$CONTENT_ROOT/$SECTION/$INDEX_FILE.
