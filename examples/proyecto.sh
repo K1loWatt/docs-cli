@@ -25,7 +25,7 @@ SECTION=""
 # Por defecto se siguen las convenciones de Hugo. Con otro generador:
 # CONTENT_ROOT="content"     # carpeta del contenido dentro del sitio
 # INDEX_FILE="_index.md"     # archivo de cada artículo (p. ej. index.md)
-# hook_serve() {             # servidor de 'preview' en 127.0.0.1:$1, con exec
+# hook_serve() {             # servidor de 'view' en 127.0.0.1:$1, con exec
 #     exec npx @11ty/eleventy --serve --port "$1"
 # }
 
@@ -41,7 +41,7 @@ SECTION=""
 # hook_before_mv ORIGEN DESTINO   antes de mover (die cancela)
 # hook_move ORIGEN DESTINO        hace el movimiento (por defecto, mv)
 # hook_after_mv ORIGEN DESTINO    tras mover
-# hook_serve PUERTO               servidor de 'preview' (por defecto, hugo server)
+# hook_serve PUERTO               servidor de 'view' (por defecto, hugo server)
 # Las rutas son relativas a $CONTENT.
 
 hook_frontmatter() {

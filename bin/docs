@@ -279,7 +279,7 @@ hook_move() {              # $1 = origen, $2 = destino. Hace el movimiento
     mv -- "$CONTENT/$1" "$CONTENT/$2"
 }
 hook_after_mv() { :; }     # $1 = origen, $2 = destino. Tras mover
-hook_serve() {             # $1 = puerto. Servidor de 'preview' en 127.0.0.1:$1, con
+hook_serve() {             # $1 = puerto. Servidor de 'view' en 127.0.0.1:$1, con
                            # exec (corre en segundo plano y se para con kill)
     command -v hugo >/dev/null 2>&1 || die "hugo no está instalado"
     # Solo escucha en este equipo y no escribe la web en disco.
@@ -373,7 +373,7 @@ Uso: $CLI <comando> [argumentos]          (proyecto '$PROJECT': $SITE_DIR)
                            que contiene (/ = primer nivel)
   rm <n|ruta>              borra el artículo y los que tiene dentro (pide confirmación)
   list                     árbol numerado de artículos (de todos: docs list)
-  preview [n|ruta]         levanta el servidor local y abre Firefox (Ctrl+C para parar)
+  view [n|ruta]            levanta el servidor local y abre Firefox (Ctrl+C para parar)
   path                     imprime la carpeta del sitio
 HELP
     hook_usage
@@ -412,12 +412,12 @@ Artículos (de todos los proyectos, con un número único para cada uno):
   docs img <n> <img...>          copia imágenes a images/ del artículo n
   docs mv <n> <m|/>              mete n dentro de m (o en el primer nivel)
   docs rm <n>                    borra el artículo n y los que tiene dentro
-  docs preview [n]               levanta el servidor local y abre Firefox
+  docs view [n]                  levanta el servidor local y abre Firefox
   docs --<alias> help            todos los comandos de un proyecto (incluidos los suyos)
 
   Con un número no hace falta indicar el proyecto: sale del propio artículo.
   --<alias> solo hace falta cuando no hay artículo del que sacarlo (new en el
-  primer nivel, edit o preview sin artículo, path, help) y entonces, si no se
+  primer nivel, edit o view sin artículo, path, help) y entonces, si no se
   indica, se usa el proyecto de la carpeta actual o, si solo hay uno, ese.
   Con rutas (linux/redes), el proyecto que la tenga.
 
@@ -695,8 +695,8 @@ list_tree() {
     done
 }
 
-core_preview() {
-    [[ $# -le 1 ]] || die "uso: $CLI preview [n|ruta]"
+core_view() {
+    [[ $# -le 1 ]] || die "uso: $CLI view [n|ruta]"
     local path="" port=1313 url
     if [[ $# -eq 1 ]]; then
         path="$(resolve_article "$1")" || exit 1
@@ -737,7 +737,7 @@ cmd_edit()    { core_edit "$@"; }
 cmd_img()     { core_img "$@"; }
 cmd_mv()      { core_mv "$@"; }
 cmd_rm()      { core_rm "$@"; }
-cmd_preview() { core_preview "$@"; }
+cmd_view()    { core_view "$@"; }
 
 # ════════════════════════════════════════════════════════════════════════════
 # Arranque

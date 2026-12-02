@@ -4,6 +4,12 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 Las versiones siguen [SemVer](https://semver.org/lang/es/); mientras sea 0.x,
 un cambio de la versión menor puede cambiar cómo se usa el comando.
 
+## [Sin publicar]
+
+### Cambiado
+- `preview` pasa a llamarse `view` (`docs view 3`, `blog view`). Sigue
+  mostrando los borradores y los artículos con fecha futura.
+
 ## [0.2.0] - 2026-12-02
 
 ### Cambiado

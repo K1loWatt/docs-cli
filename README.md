@@ -66,10 +66,10 @@ proyecto: `alias<TAB>carpeta del sitio<TAB>script`.
 - **`list`** muestra todos los proyectos; con `--<alias>` (delante o detrás:
   `docs list --blog`) filtra. Los números no cambian al filtrar.
 - **Comandos con un artículo** (`edit 3`, `img 3`, `new 3`, `mv 4 2`, `rm 3`,
-  `preview 3`, `publish 3`...): el proyecto sale del artículo. Con una ruta
+  `view 3`, `publish 3`...): el proyecto sale del artículo. Con una ruta
   (`linux/redes`), del proyecto que la tenga; si está en varios, hay que indicar
   cuál. Si indicas `--<alias>` y el número es de otro proyecto, avisa.
-- **Comandos sin artículo** (`new` en el primer nivel, `edit` o `preview` sin
+- **Comandos sin artículo** (`new` en el primer nivel, `edit` o `view` sin
   argumentos, `path`, `help` del proyecto), por orden:
   1. `--<alias>` o `-p <alias>`
   2. la variable `DOCS_PROJECT=<alias>`
@@ -94,7 +94,7 @@ docs img 3 ~/foto.png          # copia la imagen, la renombra y muestra su Markd
 docs mv 4 2                    # mete el 4 dentro del 2 (mismo proyecto)
 docs mv 4 /                    # lo saca al primer nivel de su proyecto
 docs rm 3                      # borra el artículo y los que tiene dentro
-docs preview 3                 # levanta el servidor local y abre Firefox
+docs view 3                    # levanta el servidor local y abre Firefox
 docs --wiki help               # ayuda, con los comandos propios del proyecto
 ```
 
@@ -157,7 +157,7 @@ hija:
 - **Hooks:** `hook_frontmatter`, `hook_body`, `hook_after_new`, `hook_state`
   (estado en `list`), `hook_usage`, `hook_rm_info`, `hook_before_rm`,
   `hook_after_rm`, `hook_before_mv`, `hook_move`, `hook_after_mv` y
-  `hook_serve` (servidor de `preview`; por defecto, `hugo server`).
+  `hook_serve` (servidor de `view`; por defecto, `hugo server`).
 - **Comandos:** cualquier función `cmd_<nombre>` es un comando. Para cambiar
   uno de docs, redefine `cmd_<nombre>` y llama a `core_<nombre>`.
 
