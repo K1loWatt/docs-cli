@@ -1,0 +1,664 @@
+#!/usr/bin/env bash
+# docs (docs-cli) — cliente común para gestionar los artículos de sitios web
+# estáticos locales (una wiki, un blog...). Cada sitio se registra una vez con
+# un alias y luego se elige con --<alias>:
+#
+#   docs project add wiki ~/wiki/wiki ~/wiki/scripts/wiki.sh
+#   docs --wiki list
+#   docs --blog new 3
+#
+# Sin --<alias>, el proyecto sale de DOCS_PROJECT, de la carpeta en la que
+# estás (si está dentro de un proyecto o de su repo git) o, si solo hay uno,
+# de ese.
+#
+# Artículos: carpetas anidadas dentro de content/ (o de content/<SECTION>/),
+# cada una con _index.md, images/ y sus artículos hijos.
+#
+# El generador del sitio no está fijado: por defecto todo sigue las
+# convenciones de Hugo (content/, _index.md, hugo server), pero el script de
+# cada proyecto puede cambiarlas (CONTENT_ROOT, INDEX_FILE, hook_serve).
+#
+# Script de proyecto («herencia»): el .sh registrado con el proyecto se carga
+# con source DESPUÉS de las funciones de este archivo, así que puede:
+#   - cambiar variables: SECTION, CONTENT_ROOT, INDEX_FILE, EDITOR_CMD
+#   - redefinir los hooks hook_* (front matter, estado en list, rm, mv...)
+#   - redefinir comandos cmd_<nombre>; la versión base sigue en core_<nombre>
+#   - añadir comandos: cualquier función cmd_<nombre> es un comando
+# Ver examples/proyecto.sh.
+set -uo pipefail
+
+DOCS_CLI_VERSION="0.1.0"
+DOCS_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/docs-cli/projects"
+IMG_RE='\.(jpe?g|png|gif|webp|avif|svg)$'
+
+# ── Variables que el script de proyecto puede cambiar ──────────────────────
+CONTENT_ROOT="content"  # carpeta del contenido dentro del sitio
+SECTION=""              # subcarpeta de CONTENT_ROOT con los artículos ("" = toda)
+INDEX_FILE="_index.md"  # archivo de cada artículo. En Hugo tiene que ser
+                        # _index.md: una carpeta con index.md no puede tener hijos
+EDITOR_CMD="vim"        # editor de 'edit' y 'new'
+
+# ── Las rellena docs al elegir el proyecto (de solo lectura para el script) ─
+PROJECT=""          # alias del proyecto
+SITE_DIR=""         # carpeta del sitio (la que tiene content/)
+PROJECT_SCRIPT=""   # script del proyecto
+CONTENT=""          # carpeta de los artículos: $SITE_DIR/$CONTENT_ROOT[/$SECTION]
+CLI="docs"          # cómo se invoca, para los mensajes: "docs --wiki" o "docs"
+CMD=""              # comando pedido
+ARGS=()             # sus argumentos
+
+die() { echo "${DOCS_NAME:-docs}: $*" >&2; exit 1; }
+
+# ════════════════════════════════════════════════════════════════════════════
+# Proyectos: $DOCS_CONFIG, una línea por proyecto: alias<TAB>sitio<TAB>script
+# ════════════════════════════════════════════════════════════════════════════
+
+valid_alias() {
+    [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || return 1
+    case "$1" in help|version|project) return 1 ;; esac
+}
+
+# Recorre los proyectos: imprime "alias<TAB>sitio<TAB>script" por línea
+project_lines() {
+    [[ -f "$DOCS_CONFIG" ]] || return 0
+    local a d s
+    while IFS=$'\t' read -r a d s; do
+        [[ -z "$a" || "$a" == "#"* ]] && continue
+        printf '%s\t%s\t%s\n' "$a" "$d" "$s"
+    done < "$DOCS_CONFIG"
+}
+
+project_get() {  # $1 = alias → deja P_DIR y P_SCRIPT; falla si no existe
+    local a d s
+    while IFS=$'\t' read -r a d s; do
+        if [[ "$a" == "$1" ]]; then P_DIR="$d"; P_SCRIPT="$s"; return 0; fi
+    done < <(project_lines)
+    return 1
+}
+
+project_aliases() { project_lines | cut -f1; }
+
+# Proyecto de la carpeta actual: aquel cuya carpeta del sitio (o el repo git
+# que la contiene) incluye $PWD. Si encaja más de uno, el más concreto.
+project_from_cwd() {
+    local a d s root best="" best_len=0 here
+    here="$(pwd -P)"
+    while IFS=$'\t' read -r a d s; do
+        [[ -d "$d" ]] || continue
+        for root in "$(cd -- "$d" && pwd -P)" \
+                    "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)"; do
+            [[ -n "$root" ]] || continue
+            if [[ "$here/" == "$root/"* ]] && (( ${#root} > best_len )); then
+                best="$a" best_len=${#root}
+            fi
+        done
+    done < <(project_lines)
+    [[ -n "$best" ]] && echo "$best"
+}
+
+# $1 = alias, $2 = sitio, $3 = script. Con $2 vacío, borra el proyecto.
+project_write() {
+    local tmp a d s
+    mkdir -p "$(dirname "$DOCS_CONFIG")" || die "no se pudo crear $(dirname "$DOCS_CONFIG")"
+    tmp="$(mktemp "$DOCS_CONFIG.XXXXXX")" || die "no se pudo escribir $DOCS_CONFIG"
+    {
+        printf '# docs: alias<TAB>carpeta del sitio<TAB>script del proyecto (opcional)\n'
+        while IFS=$'\t' read -r a d s; do
+            [[ "$a" == "$1" ]] || printf '%s\t%s\t%s\n' "$a" "$d" "$s"
+        done < <(project_lines)
+        [[ -z "$2" ]] || printf '%s\t%s\t%s\n' "$1" "$2" "$3"
+    } > "$tmp" && mv -- "$tmp" "$DOCS_CONFIG" || { rm -f -- "$tmp"; die "no se pudo escribir $DOCS_CONFIG"; }
+}
+
+no_tabs() {
+    [[ "$1" != *$'\t'* && "$1" != *$'\n'* ]] || die "la ruta no puede tener tabuladores ni saltos de línea: '$1'"
+}
+
+site_dir_abs() {  # $1 = ruta → ruta absoluta de la carpeta del sitio
+    local d="${1/#\~/$HOME}"
+    # Qué tiene que haber dentro lo decide el script del proyecto: se comprueba
+    # al usarlo, no aquí
+    [[ -d "$d" ]] || die "no existe la carpeta '$1'"
+    d="$(cd -- "$d" && pwd)" || die "no se puede entrar en '$1'"
+    no_tabs "$d"
+    echo "$d"
+}
+
+script_abs() {  # $1 = ruta → ruta absoluta del script (tiene que ser bash válido)
+    local f="${1/#\~/$HOME}"
+    [[ -f "$f" ]] || die "no existe el script '$1'"
+    bash -n "$f" 2>/dev/null || die "el script '$1' tiene errores de sintaxis (bash -n)"
+    f="$(cd -- "$(dirname -- "$f")" && pwd)/$(basename -- "$f")" || die "no se puede leer '$1'"
+    no_tabs "$f"
+    echo "$f"
+}
+
+project_list() {
+    [[ $# -eq 0 ]] || die "uso: docs project list"
+    local a d s found=0 note
+    while IFS=$'\t' read -r a d s; do
+        found=1
+        note=""
+        [[ -d "$d" ]] || note="  (¡no existe la carpeta!)"
+        [[ -z "$s" || -f "$s" ]] || note="$note  (¡no existe el script!)"
+        printf -- '--%-12s %s%s\n' "$a" "$d" "$note"
+        [[ -z "$s" ]] || printf '  %-12s script: %s\n' "" "$s"
+    done < <(project_lines)
+    (( found )) || echo "No hay proyectos. Añade uno: docs project add <alias> <ruta del sitio> [script.sh]"
+}
+
+project_add() {
+    local force=0 alias dir script=""
+    [[ "${1:-}" == "-f" ]] && { force=1; shift; }
+    [[ $# -eq 2 || $# -eq 3 ]] \
+        || die "uso: docs project add [-f] <alias> <ruta del sitio> [script.sh]"
+    alias="$1"
+    valid_alias "$alias" \
+        || die "alias no válido: '$alias' (minúsculas, números, - y _; no help, version ni project)"
+    if (( ! force )) && project_get "$alias"; then
+        die "ya existe el proyecto '$alias' (cámbialo con 'docs project set' o usa add -f)"
+    fi
+    dir="$(site_dir_abs "$2")" || exit 1
+    if [[ $# -eq 3 ]]; then
+        script="$(script_abs "$3")" || exit 1
+    fi
+    project_write "$alias" "$dir" "$script"
+    echo "✔ Proyecto '$alias': $dir"
+    [[ -z "$script" ]] || echo "  Script: $script"
+    echo "  Úsalo con:  docs --$alias help"
+}
+
+project_set() {
+    [[ $# -eq 3 ]] || die "uso: docs project set <alias> dir <ruta>  |  docs project set <alias> script <ruta|->"
+    local alias="$1" what="$2" value="$3" P_DIR P_SCRIPT
+    project_get "$alias" || die "no hay ningún proyecto '$alias' (mira 'docs project list')"
+    case "$what" in
+        dir)    P_DIR="$(site_dir_abs "$value")" || exit 1 ;;
+        script) if [[ "$value" == "-" ]]; then P_SCRIPT=""
+                else P_SCRIPT="$(script_abs "$value")" || exit 1; fi ;;
+        *)      die "se puede cambiar 'dir' o 'script', no '$what'" ;;
+    esac
+    project_write "$alias" "$P_DIR" "$P_SCRIPT"
+    echo "✔ Proyecto '$alias': $P_DIR"
+    [[ -z "$P_SCRIPT" ]] || echo "  Script: $P_SCRIPT"
+}
+
+project_rm() {
+    [[ $# -eq 1 ]] || die "uso: docs project rm <alias>"
+    project_get "$1" || die "no hay ningún proyecto '$1' (mira 'docs project list')"
+    project_write "$1" "" ""
+    echo "✔ Quitado el proyecto '$1' (no se ha borrado ningún archivo)"
+}
+
+project_cmd() {
+    local sub="${1:-list}"
+    [[ $# -gt 0 ]] && shift
+    case "$sub" in
+        list|ls)   project_list "$@" ;;
+        add)       project_add "$@" ;;
+        set)       project_set "$@" ;;
+        rm|remove) project_rm "$@" ;;
+        *)         die "uso: docs project list|add|set|rm (mira 'docs help')" ;;
+    esac
+}
+
+# ════════════════════════════════════════════════════════════════════════════
+# Hooks: el script de proyecto los redefine para cambiar el comportamiento
+# ════════════════════════════════════════════════════════════════════════════
+
+hook_usage() { :; }        # líneas extra para la ayuda (sus comandos propios)
+hook_frontmatter() { :; }  # $1 = ruta. Líneas extra del front matter de 'new'
+hook_body() {              # $1 = ruta. Texto inicial del artículo nuevo
+    cat <<'MD'
+Escribe aquí la introducción.
+
+## Sección
+
+Texto...
+
+<!--
+Imágenes: guárdalas en la carpeta images/ de este artículo y enlázalas así:
+![Descripción de la imagen](images/mi-foto.jpg)
+-->
+MD
+}
+hook_after_new() { :; }    # $1 = ruta. Avisos extra tras crear el artículo
+hook_state() { :; }        # $1 = ruta. Estado corto para 'list' (p. ej. borrador)
+hook_rm_info() { :; }      # $1 = ruta. Avisos extra antes de confirmar 'rm'
+hook_before_rm() { :; }    # $1 = ruta. Ya confirmado, antes de borrar (die cancela)
+hook_after_rm() { :; }     # $1 = ruta. Tras borrar
+hook_before_mv() { :; }    # $1 = origen, $2 = destino. Antes de mover (die cancela)
+hook_move() {              # $1 = origen, $2 = destino. Hace el movimiento
+    mv -- "$CONTENT/$1" "$CONTENT/$2"
+}
+hook_after_mv() { :; }     # $1 = origen, $2 = destino. Tras mover
+hook_serve() {             # $1 = puerto. Servidor de 'preview' en 127.0.0.1:$1, con
+                           # exec (corre en segundo plano y se para con kill)
+    command -v hugo >/dev/null 2>&1 || die "hugo no está instalado"
+    # Solo escucha en este equipo y no escribe la web en disco.
+    # --disableFastRender: los menús y árboles salen bien en todas las páginas.
+    exec hugo server --source "$SITE_DIR" --bind 127.0.0.1 --port "$1" \
+        --baseURL http://127.0.0.1/ --renderToMemory --disableFastRender \
+        --navigateToChanged --buildDrafts --buildFuture
+}
+
+# ════════════════════════════════════════════════════════════════════════════
+# Utilidades para los comandos (y para los scripts de proyecto)
+# ════════════════════════════════════════════════════════════════════════════
+
+open_editor() {  # $1 = archivo opcional, relativo a $CONTENT
+    command -v "$EDITOR_CMD" >/dev/null 2>&1 || die "$EDITOR_CMD no está instalado"
+    cd "$CONTENT" || exit 1
+    exec "$EDITOR_CMD" ${1:+"./$1"}
+}
+
+slugify() {  # "Mi Foto Ñandú" → mi-foto-nandu
+    # C.UTF-8 fijo: con LC_ALL=C, iconv cambia las letras con acento por "?"
+    printf '%s' "$1" | LC_ALL=C.UTF-8 iconv -f utf-8 -t ascii//TRANSLIT 2>/dev/null \
+        | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g'
+}
+
+title_of() {  # $1 = ruta del artículo
+    # title: "..." → quita las comillas de fuera y deshace los \" y \\
+    sed -n 's/^title:[[:space:]]*//p' "$CONTENT/${1:+$1/}$INDEX_FILE" | head -1 \
+        | sed -E 's/^"(.*)"$/\1/; s/\\(["\\])/\1/g'
+}
+
+# Rutas de todos los artículos ordenadas por fecha (el más antiguo primero), así
+# los números no cambian al crear o mover artículos: los nuevos van al final.
+list_paths() {
+    local path date
+    find "$CONTENT" -mindepth 2 -type f -name "$INDEX_FILE" -printf '%P\n' \
+        | while IFS= read -r path; do
+            date="$(sed -n 's/^date:[[:space:]]*//p' "$CONTENT/$path" | head -1)"
+            printf '%s\t%s\n' "${date:-0}" "${path%/"$INDEX_FILE"}"
+        done | LC_ALL=C sort | cut -f2
+}
+
+# Convierte un número de 'list' o una ruta en la ruta del artículo, sin barras
+# en los extremos. El primer nivel (/) es la cadena vacía.
+resolve_article() {
+    local ref="$1" path
+    [[ -n "$ref" ]] || die "artículo vacío"
+    if [[ "$ref" =~ ^[1-9][0-9]*$ ]]; then
+        path="$(list_paths | sed -n "${ref}p")"
+        [[ -n "$path" ]] || die "no hay artículo con el número $ref (mira '$CLI list')"
+    else
+        path="${ref#/}"
+        path="${path%/}"
+        # Sin esto, una ruta como ../otra-cosa saldría de la carpeta de artículos
+        case "/$path/" in
+            */../*|*/./*) die "ruta no válida: '$ref'" ;;
+            //)           ;;  # primer nivel
+            *//*)         die "ruta no válida: '$ref'" ;;
+        esac
+    fi
+    [[ -f "$CONTENT/${path:+$path/}$INDEX_FILE" ]] \
+        || die "no existe el artículo '$ref' (mira '$CLI list')"
+    echo "$path"
+}
+
+# URL relativa de un artículo en la web: /seccion/ruta/ (Hugo usa minúsculas)
+article_url() {
+    local p="${SECTION:+$SECTION/}${1:-}"
+    p="${p%/}"
+    echo "/${p:+${p,,}/}"
+}
+
+# ════════════════════════════════════════════════════════════════════════════
+# Comandos base. cmd_X llama a core_X; un script de proyecto puede redefinir
+# cmd_X y seguir usando core_X por dentro.
+# ════════════════════════════════════════════════════════════════════════════
+
+core_usage() {
+    cat <<HELP
+Uso: $CLI <comando> [argumentos]          (proyecto '$PROJECT': $SITE_DIR)
+
+  new [n|ruta]             crea un artículo (+ images/) dentro del indicado o,
+                           si no indicas ninguno, en el primer nivel
+  edit [n|ruta]            abre $EDITOR_CMD en la carpeta de artículos (o en el artículo)
+  img <n|ruta> <img...>    copia las imágenes a images/ del artículo y las renombra
+  mv <n|ruta> <n|ruta>     mete el primer artículo dentro del segundo, con todo lo
+                           que contiene (/ = primer nivel)
+  rm <n|ruta>              borra el artículo y los que tiene dentro (pide confirmación)
+  list                     árbol numerado de artículos
+  preview [n|ruta]         levanta el servidor local y abre Firefox (Ctrl+C para parar)
+  path                     imprime la carpeta del sitio
+HELP
+    hook_usage
+    cat <<HELP
+
+Artículos:
+  Se indican con su número de '$CLI list' o con su ruta: linux/redes/dns
+  El primer nivel es /. Si el nombre de un artículo es un número, ponle / delante: /2026
+  Cada artículo es una carpeta con $INDEX_FILE, images/ y sus artículos hijos:
+
+    ${CONTENT#"$SITE_DIR/"}/
+    └── linux/
+        ├── $INDEX_FILE  artículo «linux»
+        ├── images/            sus imágenes: ![Esquema](images/esquema.png)
+        └── redes/
+            ├── $INDEX_FILE  artículo «linux/redes»
+            └── images/
+
+Imágenes (img):
+  Pide un nombre nuevo para cada imagen (minúsculas, sin acentos ni espacios:
+  "Mi Foto" → mi-foto) y al terminar imprime el Markdown para enlazarlas.
+  Formatos: jpg, jpeg, png, gif, webp, avif, svg. .jpeg se guarda como .jpg.
+HELP
+}
+
+core_general_usage() {
+    cat <<HELP
+docs $DOCS_CLI_VERSION — gestiona los artículos de sitios web estáticos (wiki, blog...)
+
+Uso:
+  docs --<alias> <comando> [argumentos]    p. ej.  docs --wiki list
+  docs -p <alias> <comando> [argumentos]
+  docs --<alias> help                      comandos del proyecto (incluidos los suyos)
+
+Proyectos (se guardan en $DOCS_CONFIG):
+  docs project list
+  docs project add [-f] <alias> <ruta del sitio> [script.sh]
+  docs project set <alias> dir <ruta>        cambia la carpeta del sitio
+  docs project set <alias> script <ruta|->   cambia (o quita, con -) el script
+  docs project rm <alias>                    lo quita de la lista (no borra archivos)
+
+  El script del proyecto es un .sh que docs carga para añadir o cambiar
+  comandos (p. ej. 'publish' en un blog).
+
+Qué proyecto se usa, por orden:
+  1. --<alias> o -p <alias>
+  2. la variable DOCS_PROJECT=<alias>
+  3. la carpeta actual: si estás dentro de un proyecto (o de su repo git)
+  4. si solo hay un proyecto registrado, ese
+HELP
+    echo
+    project_list
+}
+
+core_path() {
+    [[ $# -eq 0 ]] || die "uso: $CLI path"
+    echo "$SITE_DIR"
+}
+
+core_new() {
+    [[ $# -le 1 ]] || die "uso: $CLI new [n|ruta del artículo padre]"
+    local parent="" title slug path dir yaml ans
+    if [[ $# -eq 1 ]]; then
+        parent="$(resolve_article "$1")" || exit 1
+    fi
+    [[ -n "$parent" ]] && echo "Dentro de: $(title_of "$parent")  ($parent)"
+    read -r -p "Título del artículo: " title
+    [[ -n "$title" ]] || die "título vacío, cancelado"
+    slug="$(slugify "$title")"
+    [[ -n "$slug" ]] || die "no se pudo generar un nombre de carpeta"
+    [[ "$slug" != "images" ]] || die "'images' está reservado para las imágenes"
+    path="${parent:+$parent/}$slug"
+    dir="$CONTENT/$path"
+    [[ -e "$dir" ]] && die "ya existe: $dir"
+
+    yaml="${title//\\/\\\\}"
+    yaml="${yaml//\"/\\\"}"
+    mkdir -p "$dir/images" || die "no se pudo crear $dir"
+    {
+        echo "---"
+        echo "title: \"$yaml\""
+        echo "date: $(date +%Y-%m-%dT%H:%M:%S%:z)"
+        hook_frontmatter "$path"
+        echo "---"
+        echo
+        hook_body "$path"
+    } > "$dir/$INDEX_FILE" || die "no se pudo crear $dir/$INDEX_FILE"
+    echo "✔ Creado $dir/$INDEX_FILE"
+    echo "  Imágenes        → $dir/images/"
+    echo "  Añadir dentro   → $CLI new $path"
+    hook_after_new "$path"
+    read -r -p "¿Abrir en $EDITOR_CMD ahora? [S/n] " ans
+    [[ "$ans" =~ ^[nN] ]] || open_editor "$path/$INDEX_FILE"
+}
+
+core_edit() {
+    [[ $# -le 1 ]] || die "uso: $CLI edit [n|ruta]"
+    if [[ $# -eq 1 ]]; then
+        local path
+        path="$(resolve_article "$1")" || exit 1
+        open_editor "${path:+$path/}$INDEX_FILE"
+    else
+        open_editor
+    fi
+}
+
+core_img() {
+    [[ $# -ge 2 ]] || die "uso: $CLI img <n|ruta> <imagen> [imagen...]"
+    local path dest f base ext name target ans
+    path="$(resolve_article "$1")" || exit 1
+    shift
+
+    # Solo archivos de imagen nombrados uno a uno: ni carpetas ni comodines.
+    # Se comprueban todos antes de copiar nada.
+    for f in "$@"; do
+        [[ -d "$f" ]] && die "'$f' es una carpeta: indica las imágenes una a una"
+        [[ -f "$f" ]] || die "no existe: $f"
+        [[ "${f,,}" =~ $IMG_RE ]] \
+            || die "'$f' no es una imagen (jpg, png, gif, webp, avif, svg)"
+    done
+    dest="$CONTENT/${path:+$path/}images"
+    mkdir -p "$dest" || die "no se pudo crear $dest"
+
+    local copied=()
+    for f in "$@"; do
+        base="$(basename -- "$f")"
+        ext="${base##*.}"
+        ext="${ext,,}"
+        [[ "$ext" == "jpeg" ]] && ext="jpg"
+        while :; do
+            # Si se acaba la entrada (Ctrl+D) hay que salir o el bucle no termina
+            read -r -p "Nombre para '$base' [$(slugify "${base%.*}")]: " name \
+                || die "cancelado"
+            name="$(slugify "${name:-${base%.*}}")"
+            name="${name%-"$ext"}"   # por si se escribió la extensión
+            [[ -n "$name" ]] || { echo "  nombre vacío"; continue; }
+            target="$dest/$name.$ext"
+            if [[ -e "$target" ]]; then
+                read -r -p "  ya existe images/$name.$ext. ¿Sobrescribir? [s/N] " ans
+                [[ "$ans" =~ ^[sS] ]] || continue
+            fi
+            break
+        done
+        cp -- "$f" "$target" || die "no se pudo copiar $f"
+        copied+=("$name.$ext")
+        echo "  ✔ images/$name.$ext"
+    done
+
+    echo
+    echo "Para enlazarlas en el artículo:"
+    for f in "${copied[@]}"; do
+        printf '![%s](images/%s)\n' "${f%.*}" "$f"
+    done
+}
+
+core_mv() {
+    [[ $# -eq 2 ]] || die "uso: $CLI mv <n|ruta> <n|ruta del nuevo padre> (/ = primer nivel)"
+    local src parent target
+    src="$(resolve_article "$1")" || exit 1
+    parent="$(resolve_article "$2")" || exit 1
+    [[ -n "$src" ]] || die "el primer nivel (/) no se puede mover"
+    [[ "$parent/" != "$src/"* ]] || die "no se puede meter un artículo dentro de sí mismo"
+    target="${parent:+$parent/}${src##*/}"
+    [[ "$target" != "$src" ]] || die "'$src' ya está ahí"
+    [[ ! -e "$CONTENT/$target" ]] || die "ya existe: $CONTENT/$target"
+
+    hook_before_mv "$src" "$target"
+    # El hook puede haber cambiado de rama de git: se vuelve a comprobar
+    [[ -d "$CONTENT/$src" && ! -e "$CONTENT/$target" ]] \
+        || die "'$src' ya no está o '$target' ya existe; no se mueve nada"
+    hook_move "$src" "$target" || die "no se pudo mover '$src'"
+    echo "✔ Movido: $src → $target"
+    echo "  Los enlaces de otros artículos a $(article_url "$src") no se actualizan solos."
+    hook_after_mv "$src" "$target"
+}
+
+core_rm() {
+    [[ $# -eq 1 ]] || die "uso: $CLI rm <n|ruta>"
+    local path dir children child ans
+    path="$(resolve_article "$1")" || exit 1
+    [[ -n "$path" ]] || die "el primer nivel (/) no se puede borrar"
+    dir="$CONTENT/$path"
+    children="$(find "$dir" -mindepth 2 -type f -name "$INDEX_FILE" -printf '%P\n' | LC_ALL=C sort)"
+
+    echo "Se va a borrar:"
+    echo "  $(title_of "$path")  ($path)"
+    echo "  $dir  ($(find "$dir" -type f | wc -l) archivos)"
+    if [[ -n "$children" ]]; then
+        echo "  Aviso: también se borran los artículos que tiene dentro:"
+        while IFS= read -r child; do
+            echo "    - $path/${child%/"$INDEX_FILE"}"
+        done <<< "$children"
+    fi
+    hook_rm_info "$path"
+    echo "  No se puede deshacer."
+    read -r -p "Escribe la ruta '$path' para confirmar: " ans
+    [[ "$ans" == "$path" ]] || die "cancelado"
+
+    hook_before_rm "$path"
+    [[ -d "$dir" ]] || die "'$path' ya no existe; no se borra nada"
+    rm -rf -- "$dir" || die "no se pudo borrar $dir"
+    echo "✔ Borrado '$path'"
+    hook_after_rm "$path"
+}
+
+core_list() {
+    [[ $# -eq 0 ]] || die "uso: $CLI list"
+    local n path slashes indent state found=0
+    # Los números salen del orden por fecha, pero se muestra en forma de árbol.
+    # Al ordenar, / se cambia por el carácter 001 para que cada artículo quede
+    # justo encima de sus hijos (si no, "linux-x" saldría antes que "linux/redes").
+    while IFS=$'\t' read -r path n; do
+        found=1
+        slashes="${path//[!\/]/}"
+        printf -v indent '%*s' $(( ${#slashes} * 4 )) ''
+        state="$(hook_state "$path")"
+        [[ -z "$state" ]] || printf -v state '%-10s ' "$state"
+        printf '%3d  %s%s%s  (%s)\n' "$n" "$state" "$indent" "$(title_of "$path")" "$path"
+    done < <(list_paths | awk '{ print $0 "\t" NR }' \
+                 | tr '/' '\001' | LC_ALL=C sort -t $'\t' -k1,1 | tr '\001' '/')
+    (( found )) || echo "No hay artículos todavía ($CLI new)"
+}
+
+core_preview() {
+    [[ $# -le 1 ]] || die "uso: $CLI preview [n|ruta]"
+    local path="" port=1313 url
+    if [[ $# -eq 1 ]]; then
+        path="$(resolve_article "$1")" || exit 1
+    fi
+    # Si el puerto está ocupado (p. ej. por otro sitio), usa el siguiente libre
+    while (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
+        port=$((port + 1))
+    done
+    url="http://127.0.0.1:$port$(article_url "$path")"
+
+    hook_serve "$port" &
+    SERVER_PID=$!   # global: el trap de EXIT la necesita
+    trap 'kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null' EXIT
+    trap 'echo; echo "Servidor parado."; exit 0' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+
+    until (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
+        kill -0 "$SERVER_PID" 2>/dev/null || die "el servidor no ha podido arrancar"
+        sleep 0.2
+    done
+    echo "'$PROJECT' en $url (Ctrl+C para parar)"
+    if command -v firefox >/dev/null 2>&1; then
+        # setsid: Ctrl+C para el servidor sin cerrar Firefox
+        setsid firefox "$url" >/dev/null 2>&1 < /dev/null &
+    else
+        echo "Firefox no está instalado: abre esa dirección en tu navegador."
+    fi
+    wait "$SERVER_PID" || die "el servidor se ha cerrado con un error"
+}
+
+usage()       { core_usage "$@"; }
+cmd_help()    { usage; }
+cmd_version() { echo "$DOCS_CLI_VERSION"; }
+cmd_path()    { core_path "$@"; }
+cmd_new()     { core_new "$@"; }
+cmd_edit()    { core_edit "$@"; }
+cmd_img()     { core_img "$@"; }
+cmd_mv()      { core_mv "$@"; }
+cmd_rm()      { core_rm "$@"; }
+cmd_list()    { core_list "$@"; }
+cmd_preview() { core_preview "$@"; }
+
+# ════════════════════════════════════════════════════════════════════════════
+# Arranque
+# ════════════════════════════════════════════════════════════════════════════
+
+# Lee las opciones, resuelve lo que no necesita proyecto (project, version,
+# ayuda general) y deja elegido el proyecto: PROJECT, SITE_DIR, PROJECT_SCRIPT,
+# CMD y ARGS.
+select_project() {
+    local project="${DOCS_PROJECT:-}" P_DIR P_SCRIPT
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)    set -- help; break ;;
+            --version)    set -- version; break ;;
+            -p|--project) [[ $# -ge 2 ]] || die "falta el alias después de $1"
+                          project="$2"; shift 2 ;;
+            --project=*)  project="${1#*=}"; shift ;;
+            --)           shift; break ;;
+            --?*)         project="${1#--}"; shift ;;
+            -*)           die "opción desconocida: $1 (mira 'docs help')" ;;
+            *)            break ;;
+        esac
+    done
+    CMD="${1:-help}"
+    [[ $# -gt 0 ]] && shift
+    ARGS=("$@")
+
+    case "$CMD" in
+        version) [[ -n "$project" ]] || { echo "$DOCS_CLI_VERSION"; exit 0; } ;;
+        project) project_cmd "$@"; exit ;;
+        help)    [[ -n "$project" ]] || { core_general_usage; exit 0; } ;;
+    esac
+
+    [[ -n "$project" ]] || project="$(project_from_cwd)"
+    if [[ -z "$project" ]]; then
+        local all
+        all="$(project_aliases)"
+        if [[ -n "$all" && "$all" != *$'\n'* ]]; then
+            project="$all"   # solo hay uno
+        elif [[ -z "$all" ]]; then
+            die "no hay proyectos. Añade uno: docs project add <alias> <ruta del sitio> [script.sh]"
+        else
+            die "indica el proyecto: $(printf -- '--%s ' $all)(mira 'docs project list')"
+        fi
+    fi
+    project_get "$project" \
+        || die "no hay ningún proyecto '$project' (mira 'docs project list')"
+    PROJECT="$project" SITE_DIR="$P_DIR" PROJECT_SCRIPT="$P_SCRIPT"
+    CLI="${DOCS_NAME:-docs --$PROJECT}"
+    [[ -d "$SITE_DIR" ]] \
+        || die "no existe la carpeta de '$PROJECT': $SITE_DIR (cámbiala con 'docs project set $PROJECT dir <ruta>')"
+    [[ -z "$PROJECT_SCRIPT" || -f "$PROJECT_SCRIPT" ]] \
+        || die "no existe el script de '$PROJECT': $PROJECT_SCRIPT (cámbialo con 'docs project set $PROJECT script <ruta|->')"
+}
+
+run_command() {
+    CONTENT="$SITE_DIR/$CONTENT_ROOT${SECTION:+/$SECTION}"
+    [[ "$CMD" == help || "$CMD" == version || -f "$CONTENT/$INDEX_FILE" ]] \
+        || die "no existe $CONTENT/$INDEX_FILE: ¿es '$SITE_DIR' la carpeta del proyecto '$PROJECT'?"
+    [[ "$CMD" =~ ^[a-z][a-z0-9_]*$ ]] && declare -F "cmd_$CMD" >/dev/null \
+        || die "comando desconocido: '$CMD' (mira '$CLI help')"
+    "cmd_$CMD" "${ARGS[@]}"
+}
+
+select_project "$@"
+# El script del proyecto se carga aquí, fuera de cualquier función, para que
+# sus variables y funciones sean globales y sustituyan a las de arriba.
+if [[ -n "$PROJECT_SCRIPT" ]]; then
+    # shellcheck source=/dev/null
+    source "$PROJECT_SCRIPT" || die "error al cargar $PROJECT_SCRIPT"
+fi
+run_command
