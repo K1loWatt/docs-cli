@@ -31,7 +31,7 @@
 # Ver examples/proyecto.sh.
 set -uo pipefail
 
-DOCS_CLI_VERSION="0.2.0"
+DOCS_CLI_VERSION="0.3.0"
 DOCS_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/docs-cli/projects"
 IMG_RE='\.(jpe?g|png|gif|webp|avif|svg)$'
 # Este mismo script: 'list' y los números globales lo lanzan una vez por proyecto

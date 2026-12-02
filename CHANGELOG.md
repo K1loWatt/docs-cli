@@ -4,11 +4,18 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 Las versiones siguen [SemVer](https://semver.org/lang/es/); mientras sea 0.x,
 un cambio de la versión menor puede cambiar cómo se usa el comando.
 
-## [Sin publicar]
+## [0.3.0] - 2026-12-02
 
 ### Cambiado
 - `preview` pasa a llamarse `view` (`docs view 3`, `blog view`). Sigue
   mostrando los borradores y los artículos con fecha futura.
+
+### Añadido
+- `get.sh`: instala docs-cli desde una release, sin clonar el repo
+  (`curl -fsSL .../get.sh | bash`). Acepta una versión (`0.3.0`) o una serie
+  (`0.3`, la última 0.3.x).
+- La plantilla de script de proyecto comprueba que la versión de docs es
+  compatible.
 
 ## [0.2.0] - 2026-12-02
 
